@@ -279,6 +279,41 @@ PASS  sum of amounts: got 79404073566.13, expected 79404073566.13
       output: s3://curated/customer_totals/dt=2026-12-09/ (6 part files), content sha256 bd9d480c...877e4
 ```
 
+## QA record checks
+
+`make qa RUN_DATE=2026-12-09` picks 10 records at random from the input CSV and
+checks that each one arrived correctly in the Parquet output. It uses
+[pytest](https://pytest.org) and [DuckDB](https://duckdb.org), both free and
+open source, pinned in `qa/requirements.txt` and installed into `.venv/` on
+first use.
+
+The output has one row per customer, so a CSV record counts as correct when its
+customer's row matches what the CSV says: every valid transaction counted once,
+with the right total. The cleaning rules are written a second time in SQL in
+`qa/conftest.py`, sharing no code with the Spark job, so a bug in the job
+cannot hide by also being in the test. For each sampled record the test checks:
+
+- **valid record:** the customer has exactly one output row, and its total and
+  transaction count equal the values recomputed from the CSV;
+- **invalid record** (empty customer, bad amount, bad date): it is left out of
+  the customer's total, and no output row has an empty customer;
+- **duplicated record:** it is counted once.
+
+One extra test guards the test itself: the SQL rules must find the same number
+of valid rows and distinct transactions as the generator recorded.
+
+The seed is printed on every run. Repeat a run with `QA_SEED=<seed>`, or widen
+it with `QA_SAMPLE_SIZE=300`. A JUnit report is written to
+`.generated/qa-report.xml`. A run takes just under two minutes on the 2 GB
+file, almost all of it loading the CSV. It needs the cluster up, reads MinIO
+through a temporary port-forward on port 19000, and takes the keys from the
+Kubernetes Secret. DuckDB downloads its `httpfs` extension on first use.
+
+Result on 2026-12-11: 12 of 12 tests passed with 10 records, and 302 of 302
+with 300 records (seed 7), which included invalid, duplicated and messy rows.
+The failing path was not exercised: the output was never altered to see a test
+go red.
+
 ## Failure drills
 
 Each drill is a script in `scripts/` with its expected outcome in the header.

@@ -44,7 +44,7 @@ PIPELINE_HELM = helm upgrade --install pipeline $(ROOT)/helm/charts/pipeline -n 
 
 export RUN_DATE DAG ROOT
 
-.PHONY: help up tools cluster-up build-images install-base install-storage install-spark-operator \
+.PHONY: help qa up tools cluster-up build-images install-base install-storage install-spark-operator \
 	install-airflow install-pipeline gen-data trigger status watch-pods logs-driver ui-spark \
 	ui-airflow ui-minio ui-alerts verify password drill-executor drill-driver drill-bad-input \
 	drill-timeout drill-ttl drill-rerun down clean
@@ -178,6 +178,9 @@ password: ## Print the locally generated passwords
 
 verify: ## Check the output for RUN_DATE: exists, counts and totals match, no duplicate customers
 	@$(ROOT)/scripts/verify.sh $(RUN_DATE)
+
+qa: ## QA: compare random CSV records with the Parquet output (QA_SAMPLE_SIZE=10, QA_SEED to repeat)
+	@$(ROOT)/scripts/qa.sh $(RUN_DATE)
 
 drill-executor: ## Drill: delete an executor pod mid job; the job must still succeed
 	@$(ROOT)/scripts/drill-executor.sh
