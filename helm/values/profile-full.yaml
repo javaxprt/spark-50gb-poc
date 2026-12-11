@@ -1,0 +1,18 @@
+# PROFILE=full: the real 50 GB shape. Needs roughly 80 cores, 350 GB of RAM
+# and 120 GB of free Docker disk for 20 executors; do not use it on a laptop.
+profile:
+  name: full
+  inputSizeGb: 50
+  executor:
+    cores: 4
+    memory: 16g
+  dynamicAllocation:
+    minExecutors: 5
+    initialExecutors: 5
+    maxExecutors: 20
+  shufflePartitions: 200
+  # driver + 20 executors (4 cores, 16 GB + overhead each) + the generator job.
+  quota:
+    pods: "26"
+    requestsCpu: "84"
+    requestsMemory: 370Gi

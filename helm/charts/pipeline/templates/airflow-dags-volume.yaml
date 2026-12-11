@@ -1,0 +1,35 @@
+# Makes the repository's ./dags folder (mounted into every kind node) available
+# to Airflow as a read-only volume. The Airflow chart uses the claim by name.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: airflow-dags
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes: [ReadOnlyMany]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef:
+    namespace: {{ .Values.namespaces.airflow }}
+    name: airflow-dags
+  hostPath:
+    path: {{ .Values.airflow.dagsHostPath }}
+    type: Directory
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: airflow-dags
+  namespace: {{ .Values.namespaces.airflow }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+spec:
+  accessModes: [ReadOnlyMany]
+  storageClassName: ""
+  volumeName: airflow-dags
+  resources:
+    requests:
+      storage: 1Gi

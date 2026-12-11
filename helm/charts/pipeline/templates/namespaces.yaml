@@ -1,0 +1,9 @@
+{{- range $key, $name := .Values.namespaces }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "pipeline.labels" $ | nindent 4 }}
+{{- end }}

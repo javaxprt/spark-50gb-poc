@@ -1,0 +1,40 @@
+# MinIO (chart minio 5.4.0 from https://charts.min.io/) standing in for S3.
+# One standalone server; credentials come from a Secret made by the pipeline chart.
+mode: standalone
+replicas: 1
+
+# MinIO no longer publishes images, so the chart's default (quay.io/minio/minio)
+# cannot be pulled. `make build-images` puts this local image into the kind node:
+# the official RELEASE.2025-09-07 image if it is already on the machine,
+# otherwise a build of the same release from source (images/minio/Dockerfile).
+image:
+  repository: nightly-minio
+  tag: RELEASE.2025-09-07T16-13-09Z
+  pullPolicy: Never
+
+existingSecret: minio-credentials
+
+# The chart's default list creates a console user with a published password.
+users: []
+# Buckets are created by the pipeline chart's hook job instead.
+buckets: []
+
+persistence:
+  enabled: true
+  # kind's local-path storage does not enforce this; the real limit is Docker's disk.
+  size: 100Gi
+
+resources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+
+nodeSelector:
+  pipeline/pool: stable
+
+service:
+  type: ClusterIP
+  port: "9000"
+consoleService:
+  type: ClusterIP
+  port: "9001"

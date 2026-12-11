@@ -1,0 +1,449 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>50 GB night run, 2 AM to 4 AM</title>
+<meta name="claude:search" content="An animated clock simulation of one nightly 50 GB Spark job on Kubernetes from 2 AM to 4 AM, laid out on a single screen with no scrolling: node and executor scale up, three stages of tasks, shuffle, Parquet writes, sensor, and scale down. Play it or drag the clock. Looks like a compact ops dashboard.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{
+  /* layout idea: everything on one screen. Header row with clock and controls, thin timeline, six stat tiles, then three columns (cluster, stages, chart over latest events), one footer line */
+  --bg:#f3f2ee; --panel:#fbfaf7; --ink:#1d2330; --muted:#5d6577; --line:#d6d3c9;
+  --airflow:#0f7c7c; --spark:#d9541e; --spark-soft:#fbe3d6; --k8s:#2b59c3; --k8s-soft:#dde6f9;
+  --ok:#2f8f4e; --ok-soft:#d8efde; --warn:#b7791f;
+  --font:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#12161f; --panel:#1a202c; --ink:#e7eaf2; --muted:#9aa3b6; --line:#2d3546;
+    --airflow:#3fc1bf; --spark:#ff8a57; --spark-soft:#3d2217; --k8s:#7ba3ff; --k8s-soft:#1c2a4d;
+    --ok:#5fd183; --ok-soft:#163824; --warn:#e8b04a; color-scheme:dark;
+  }
+}
+:root[data-theme="dark"]{
+  --bg:#12161f; --panel:#1a202c; --ink:#e7eaf2; --muted:#9aa3b6; --line:#2d3546;
+  --airflow:#3fc1bf; --spark:#ff8a57; --spark-soft:#3d2217; --k8s:#7ba3ff; --k8s-soft:#1c2a4d;
+  --ok:#5fd183; --ok-soft:#163824; --warn:#e8b04a; color-scheme:dark;
+}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font-family:var(--font);font-size:12px;line-height:1.45;padding:12px 18px;overflow:hidden}
+.app{height:100%;display:grid;grid-template-rows:auto auto auto minmax(0,1fr) auto;gap:12px;max-width:1500px;margin:0 auto}
+
+/* header */
+.head{display:grid;grid-template-columns:auto auto minmax(0,1fr) auto;gap:26px;align-items:center;min-height:50px}
+h1{font-size:15px;font-weight:600;margin:0;white-space:nowrap}
+.sub{margin:1px 0 0;color:var(--muted);font-size:11px;max-width:270px}
+.clock{font-family:var(--mono);font-size:26px;font-weight:500;letter-spacing:-.02em;font-variant-numeric:tabular-nums;white-space:nowrap}
+.phase b{display:block;font-size:13px;font-weight:600}
+.phase span{color:var(--muted);font-size:11.5px;display:block}
+.btns{display:flex;gap:6px;align-items:center}
+button,select{font:inherit;font-weight:500;border:1px solid var(--line);background:var(--panel);color:var(--ink);padding:5px 12px;border-radius:7px;cursor:pointer}
+button:hover,select:hover{border-color:var(--muted)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--k8s);outline-offset:2px}
+button.primary{background:var(--ink);color:var(--bg);border-color:var(--ink);min-width:70px}
+
+/* timeline */
+.tl{display:flex;flex-direction:column;gap:3px}
+.track{position:relative;height:20px}
+.segs{display:flex;height:10px;border-radius:5px;overflow:hidden;position:absolute;left:0;right:0;top:5px}
+.seg{height:100%}
+.seg.p0{background:var(--k8s)} .seg.p1{background:var(--spark);opacity:.55} .seg.p2{background:var(--spark)}
+.seg.p3{background:var(--warn)} .seg.p4{background:var(--airflow)} .seg.p5{background:var(--line)}
+input[type=range]{position:absolute;left:-2px;right:-2px;top:0;width:calc(100% + 4px);height:20px;margin:0;background:transparent;-webkit-appearance:none;appearance:none}
+input[type=range]::-webkit-slider-runnable-track{background:transparent;height:20px}
+input[type=range]::-moz-range-track{background:transparent;height:20px}
+input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:5px;height:20px;border-radius:3px;background:var(--ink);border:1.5px solid var(--bg)}
+input[type=range]::-moz-range-thumb{width:5px;height:20px;border-radius:3px;background:var(--ink);border:1.5px solid var(--bg)}
+.tl-foot{display:flex;justify-content:space-between;gap:16px;align-items:center;flex-wrap:wrap}
+.ticks{display:flex;gap:0;font-family:var(--mono);font-size:10px;color:var(--muted);min-width:170px;justify-content:space-between;flex:1}
+.legend{display:flex;flex-wrap:wrap;gap:2px 14px;font-size:10.5px;color:var(--muted)}
+.legend i{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:5px;vertical-align:0}
+
+/* tiles */
+.tiles{display:grid;grid-template-columns:repeat(6,1fr);gap:10px}
+.tile{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:6px 11px;min-width:0;display:flex;flex-direction:column}
+.tile small{color:var(--muted);font-size:10px}
+.tile .v{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap}
+.tile b{font-family:var(--mono);font-size:15px;font-weight:500;font-variant-numeric:tabular-nums}
+.tile em{font-style:normal;color:var(--muted);font-size:10px;font-family:var(--mono)}
+
+/* main columns */
+.main{display:grid;grid-template-columns:1fr 1fr 1.05fr;gap:12px;min-height:0}
+.col{display:grid;grid-template-rows:auto minmax(0,1fr);gap:12px;min-height:0}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:11px 14px;min-width:0;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.panel h3{margin:0 0 9px;font-size:10px;font-weight:600;color:var(--muted);letter-spacing:.06em;text-transform:uppercase}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.chip{font-family:var(--mono);font-size:10.5px;padding:2px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.chip.on{color:var(--k8s);border-color:var(--k8s);background:var(--k8s-soft)}
+.chip.run{color:var(--spark);border-color:var(--spark);background:var(--spark-soft)}
+.chip.ok{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}
+
+.execs{display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.ex{border:1.5px solid var(--line);border-radius:7px;padding:10px 6px;display:flex;flex-direction:column;gap:7px;align-items:center;transition:opacity .3s}
+.ex.absent{opacity:.28;border-style:dotted}
+.ex.pending{border-style:dashed;border-color:var(--warn);opacity:1}
+.ex.running{border-color:var(--spark);background:var(--spark-soft)}
+.ex.gone{opacity:.28;border-style:dotted}
+.ex .nm{font-family:var(--mono);font-size:9.5px;color:var(--muted)}
+.cores{display:grid;grid-template-columns:repeat(4,1fr);gap:3px;width:100%}
+.core{height:10px;border-radius:2px;background:var(--line)}
+.core.busy{background:var(--spark)}
+.hint{font-size:10.5px;color:var(--muted);margin:auto 0 0;padding-top:10px}
+
+.stage{margin-bottom:14px}
+.stage header{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;margin-bottom:5px}
+.stage header b{font-weight:600}
+.stage header span{font-family:var(--mono);font-size:10.5px;color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
+canvas{width:100%;height:auto;display:block}
+
+svg{width:100%;height:auto;display:block}
+.axis{stroke:var(--line);stroke-width:1}
+.lbl{fill:var(--muted);font-family:var(--mono);font-size:9px}
+.ln-ex{fill:none;stroke:var(--spark);stroke-width:2.2}
+.ln-nd{fill:none;stroke:var(--k8s);stroke-width:1.8;stroke-dasharray:4 3}
+.cur{stroke:var(--ink);stroke-width:1.3}
+
+.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:5px;font-size:11px;min-height:0}
+.log li{display:flex;gap:8px;color:var(--muted);line-height:1.35}
+.log li.last{color:var(--ink)}
+.log .tm{font-family:var(--mono);font-size:10px;flex:none;width:52px;font-variant-numeric:tabular-nums;padding-top:1px}
+.log .who{font-family:var(--mono);font-size:10px;flex:none;width:62px;font-weight:500;padding-top:1px}
+.who.af{color:var(--airflow)} .who.k8{color:var(--k8s)} .who.sp{color:var(--spark)}
+
+.foot{font-size:10.5px;color:var(--muted);line-height:1.45}
+.foot b{color:var(--ink);font-weight:500}
+
+/* small screens: stack and allow normal scrolling */
+@media (max-width:1000px), (max-height:560px){
+  html,body{height:auto}
+  body{overflow:auto}
+  .app{height:auto;display:flex;flex-direction:column}
+  .head{grid-template-columns:1fr;gap:8px}
+  .tiles{grid-template-columns:repeat(3,1fr)}
+  .main{grid-template-columns:1fr}
+  .col{grid-template-rows:auto auto}
+}
+@media (max-width:480px){ .tiles{grid-template-columns:repeat(2,1fr)} .execs{grid-template-columns:repeat(4,1fr)} }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <header class="head">
+    <div>
+      <h1>50 GB night run, 2 AM to 4 AM</h1>
+      <p class="sub">DAG fires at 2:00. Spark cleans, dedupes, totals, writes Parquet to S3.</p>
+    </div>
+    <div class="clock" id="clock">2:00:00 AM</div>
+    <div class="phase" aria-live="polite"><b id="phname"></b><span id="phtext"></span></div>
+    <div class="btns">
+      <button id="play" class="primary" type="button">Play</button>
+      <button id="restart" type="button">Restart</button>
+      <label for="speed" style="position:absolute;left:-9999px">Speed</label>
+      <select id="speed">
+        <option value="1">Slow</option>
+        <option value="2.5" selected>Normal</option>
+        <option value="8">Fast</option>
+      </select>
+    </div>
+  </header>
+
+  <section class="tl">
+    <div class="track">
+      <div class="segs" id="segs"></div>
+      <input id="scrub" type="range" min="0" max="120" step="0.05" value="0" aria-label="Time of night">
+    </div>
+    <div class="tl-foot">
+      <div class="ticks"><span>2:00</span><span>2:30</span><span>3:00</span><span>3:30</span><span>4:00</span></div>
+      <div class="legend">
+        <span><i style="background:var(--k8s)"></i>Startup</span>
+        <span><i style="background:var(--spark);opacity:.55"></i>Stage 1 read</span>
+        <span><i style="background:var(--spark)"></i>Stage 2 shuffle</span>
+        <span><i style="background:var(--warn)"></i>Stage 3 write</span>
+        <span><i style="background:var(--airflow)"></i>Wrap up</span>
+        <span><i style="background:var(--line)"></i>Idle</span>
+      </div>
+    </div>
+  </section>
+
+  <section class="tiles" id="tiles"></section>
+
+  <div class="main">
+    <section class="panel">
+      <h3>Cluster</h3>
+      <div class="chips" id="chips"></div>
+      <div class="execs" id="execs"></div>
+      <p class="hint">Each box is an executor pod with 4 cores. Orange cores run a task. Dashed amber is waiting for a node.</p>
+    </section>
+
+    <section class="panel">
+      <h3>Tasks by stage</h3>
+      <div class="stage"><header><b>1. Read and clean</b><span id="s1t"></span></header><canvas id="c1" width="1600" height="400"></canvas></div>
+      <div class="stage"><header><b>2. Shuffle, dedupe, total per customer</b><span id="s2t"></span></header><canvas id="c2" width="1600" height="200"></canvas></div>
+      <div class="stage"><header><b>3. Write Parquet part files</b><span id="s3t"></span></header><canvas id="c3" width="1600" height="200"></canvas></div>
+      <p class="hint">Gray waiting, orange running, green done. One square is one task of about 128 MB.</p>
+    </section>
+
+    <div class="col">
+      <section class="panel">
+        <h3>Executors and nodes</h3>
+        <svg id="chart" viewBox="0 0 440 150" role="img" aria-label="Chart of running executors and nodes from 2 AM to 4 AM"></svg>
+      </section>
+      <section class="panel">
+        <h3>Latest events</h3>
+        <ul class="log" id="log"></ul>
+      </section>
+    </div>
+  </div>
+
+  <footer class="foot" id="foot"></footer>
+</div>
+
+<script>
+(function(){
+  /* ---------- simulation model ---------- */
+  var DT = 0.05, TMAX = 120, N = Math.round(TMAX/DT) + 1;
+  var NEX = 20, CORES = 4, NC = NEX*CORES;
+  var totals = [400,200,200], dur = [1.5,7.0,3.0];
+  function readyAt(i){ return i<5 ? 3.0 : i<10 ? 5.5 : 6.5; }
+  function reqAt(i){ return i<5 ? 1.0 : i<10 ? 3.5 : 4.5; }
+  var seed = 12345;
+  function rnd(){ seed |= 0; seed = seed + 0x6D2B79F5 | 0; var t = Math.imul(seed ^ seed>>>15, 1|seed); t = t + Math.imul(t ^ t>>>7, 61|t) ^ t; return ((t ^ t>>>14)>>>0)/4294967296; }
+
+  var D1 = new Uint16Array(N), D2 = new Uint16Array(N), D3 = new Uint16Array(N);
+  var STG = new Uint8Array(N), BUSY = new Uint8Array(N*NC), BTOT = new Uint8Array(N);
+  var busyUntil = new Float64Array(NC), cstage = new Int8Array(NC).fill(-1);
+  var started = [0,0,0], done = [0,0,0], stage = 0;
+  var stageStart = [null,null,null], stageEnd = [null,null,null], TEND = null;
+
+  for(var idx=0; idx<N; idx++){
+    var t = idx*DT, c;
+    for(c=0;c<NC;c++){ if(cstage[c]>=0 && busyUntil[c]<=t){ done[cstage[c]]++; cstage[c]=-1; } }
+    while(stage<3 && done[stage]>=totals[stage]){ stageEnd[stage]=t; stage++; }
+    if(stage===3 && TEND===null) TEND = stageEnd[2];
+    if(stage<3){
+      for(c=0;c<NC;c++){
+        var ex = c>>2;
+        if(t>=readyAt(ex) && cstage[c]<0 && started[stage]<totals[stage]){
+          var m = 0.8 + 0.45*rnd();
+          if(stage===1 && rnd()<0.03) m *= 2.0;
+          started[stage]++;
+          if(stageStart[stage]===null) stageStart[stage]=t;
+          cstage[c]=stage; busyUntil[c]=t+dur[stage]*m;
+        }
+      }
+    }
+    D1[idx]=done[0]; D2[idx]=done[1]; D3[idx]=done[2]; STG[idx]=stage;
+    var bt=0; for(c=0;c<NC;c++){ if(cstage[c]>=0){ BUSY[idx*NC+c]=1; bt++; } }
+    BTOT[idx]=bt;
+  }
+  if(TEND===null) TEND = TMAX;
+
+  function relAt(i){ return TEND + 0.3 + (i/NEX)*1.5; }
+  var lastRel = relAt(NEX-1);
+  var tComplete = TEND + 2.0;
+  var tGreen = tComplete; (function(){ var k = Math.ceil((tComplete-0.3)/0.5); tGreen = 0.3 + k*0.5; })();
+  var tNodesDown = lastRel + 5;
+
+  var phases = [
+    {n:"Startup", d:"Airflow submits the object, the operator creates the driver, and new nodes boot for the executors.", end:stageStart[0], cls:"p0"},
+    {n:"Stage 1. Read and clean", d:"Every executor reads its own byte range straight from S3 and fixes formats and bad rows. The driver only hands out tasks.", end:stageEnd[0], cls:"p1"},
+    {n:"Stage 2. Shuffle, dedupe, totals", d:"Executors swap rows over the network so duplicates and all rows of one customer meet. The heaviest step, and slow tasks hold back the end.", end:stageEnd[1], cls:"p2"},
+    {n:"Stage 3. Write Parquet", d:"Each executor writes its own part file to S3 in parallel. Nothing passes through the driver.", end:TEND, cls:"p3"},
+    {n:"Wrap up", d:"Executors are removed, the driver finishes, the status turns COMPLETED and the Airflow sensor notices. Idle nodes go away.", end:tNodesDown, cls:"p4"},
+    {n:"Done and idle", d:"Nothing is running. The driver pod stays for its logs until the time to live ends.", end:TMAX, cls:"p5"}
+  ];
+
+  var events = [
+    [0.0,"af","Cron fires. The DAG task fills in the YAML: S3 path, executor sizes, time to live."],
+    [0.2,"af","Task sends the SparkApplication to Kubernetes. Status SUBMITTED."],
+    [0.4,"sp","Operator sees the object and creates the driver pod."],
+    [1.0,"sp","Driver is running. It checks the 50 GB size and asks for 5 executors."],
+    [1.1,"k8","No room yet. The autoscaler starts new nodes."],
+    [stageStart[0],"sp","5 executors ready. Stage 1 starts: 400 chunks of about 128 MB."],
+    [3.5,"sp","Tasks are queuing, so dynamic allocation asks for 5 more executors."],
+    [4.5,"sp","Asks for 10 more, up to the maximum of 20."],
+    [6.5,"sp","All 20 executors running, 80 tasks at once."],
+    [stageEnd[0],"sp","Stage 1 done. Whole file read and cleaned. Shuffle begins."],
+    [stageEnd[1],"sp","Stage 2 done. Duplicates dropped, totals per customer ready."],
+    [TEND,"sp","Stage 3 done. All 200 Parquet part files are in S3."],
+    [TEND+0.3,"sp","Executors shut down and are removed."],
+    [tComplete,"k8","Driver finishes. SparkApplication status becomes COMPLETED."],
+    [tGreen,"af","Sensor polls, sees COMPLETED. The Airflow task turns green."],
+    [tNodesDown,"k8","Autoscaler removes the idle nodes. Cost stops."],
+    [tNodesDown+0.5,"sp","Nothing running. Driver pod stays for logs until the time to live ends."]
+  ];
+
+  /* ---------- helpers ---------- */
+  var $ = function(id){ return document.getElementById(id); };
+  function fmt(t){
+    var s = Math.round(t*60), h = 2 + Math.floor(s/3600), m = Math.floor((s%3600)/60), sec = s%60;
+    return h + ":" + (m<10?"0":"")+m + ":" + (sec<10?"0":"")+sec + " AM";
+  }
+  function fmtShort(t){ var s=Math.round(t*60), h=2+Math.floor(s/3600), m=Math.floor((s%3600)/60); return h+":"+(m<10?"0":"")+m+" AM"; }
+  function runningCount(t){ var n=0; for(var i=0;i<NEX;i++){ if(t>=readyAt(i) && t<relAt(i)) n++; } return n; }
+  function nodeCount(t){ var h=0; for(var i=0;i<NEX;i++){ if(t>=reqAt(i) && t<relAt(i)+5) h++; } return Math.ceil(h/3); }
+  function css(v){ return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+
+  /* ---------- build static UI ---------- */
+  var segs = $("segs"), prev = 0;
+  phases.forEach(function(p){
+    var d = document.createElement("div");
+    d.className = "seg " + p.cls;
+    d.style.width = ((p.end-prev)/TMAX*100) + "%";
+    prev = p.end; segs.appendChild(d);
+  });
+
+  var tileDefs = [["tex","Executors running"],["tnd","Nodes"],["tin","Input read"],["tsh","Shuffle moved"],["tout","Output written"],["tst","SparkApplication"]];
+  tileDefs.forEach(function(d){
+    var e = document.createElement("div"); e.className = "tile";
+    e.innerHTML = '<small>'+d[1]+'</small><div class="v"><b id="'+d[0]+'"></b><em id="'+d[0]+'x"></em></div>';
+    $("tiles").appendChild(e);
+  });
+
+  var chips = {};
+  [["task","Airflow task"],["sensor","Sensor"],["app","SparkApplication"],["drv","Driver pod"]].forEach(function(d){
+    var e = document.createElement("span"); e.className="chip"; $("chips").appendChild(e); chips[d[0]] = {el:e, label:d[1]};
+  });
+
+  var exEls = [];
+  for(var i=0;i<NEX;i++){
+    var e = document.createElement("div"); e.className = "ex absent";
+    var cs = ""; for(var k=0;k<CORES;k++) cs += '<span class="core"></span>';
+    e.innerHTML = '<span class="nm">exec '+(i+1)+'</span><div class="cores">'+cs+'</div>';
+    $("execs").appendChild(e);
+    exEls.push({el:e, cores:e.querySelectorAll(".core"), st:"absent", busy:[0,0,0,0]});
+  }
+
+  /* chart */
+  (function(){
+    var svg = $("chart"), L=24, R=436, T=8, B=124, YM=22;
+    function X(t){ return L + t/TMAX*(R-L); }
+    function Y(v){ return B - v/YM*(B-T); }
+    var h = "";
+    [0,10,20].forEach(function(v){ h += '<line class="axis" x1="'+L+'" x2="'+R+'" y1="'+Y(v)+'" y2="'+Y(v)+'"/><text class="lbl" x="'+(L-5)+'" y="'+(Y(v)+3)+'" text-anchor="end">'+v+'</text>'; });
+    [0,30,60,90,120].forEach(function(t,i){ h += '<text class="lbl" x="'+X(t)+'" y="142" text-anchor="'+(i===0?"start":i===4?"end":"middle")+'">'+["2:00","2:30","3:00","3:30","4:00"][i]+'</text>'; });
+    var pe="", pn="";
+    for(var t=0;t<=TMAX;t+=0.5){ pe += X(t).toFixed(1)+","+Y(runningCount(t)).toFixed(1)+" "; pn += X(t).toFixed(1)+","+Y(nodeCount(t)).toFixed(1)+" "; }
+    h += '<polyline class="ln-nd" points="'+pn+'"/><polyline class="ln-ex" points="'+pe+'"/>';
+    h += '<line class="cur" id="cur" x1="'+L+'" x2="'+L+'" y1="'+T+'" y2="'+B+'"/>';
+    h += '<text class="lbl" x="'+R+'" y="'+(T+8)+'" text-anchor="end" style="fill:var(--spark)">executors running</text>';
+    h += '<text class="lbl" x="'+R+'" y="'+(T+19)+'" text-anchor="end" style="fill:var(--k8s)">nodes</text>';
+    svg.innerHTML = h;
+    svg._X = X;
+  })();
+
+  /* canvas grids */
+  function drawGrid(cv, total, doneN, runN, cols){
+    var ctx = cv.getContext("2d"), rows = Math.ceil(total/cols), S = 20;
+    var w = cv.width, sc = w/(cols*S);
+    ctx.setTransform(sc,0,0,sc,0,0);
+    ctx.clearRect(0,0,cols*S,rows*S);
+    var cDone = css("--ok"), cRun = css("--spark"), cWait = css("--line");
+    for(var i=0;i<total;i++){
+      var x = (i%cols)*S, y = Math.floor(i/cols)*S;
+      ctx.fillStyle = i<doneN ? cDone : i<doneN+runN ? cRun : cWait;
+      ctx.fillRect(x+1.5,y+1.5,S-3,S-3);
+    }
+  }
+
+  /* ---------- render ---------- */
+  var cur = 0, shownEv = -2;
+  function render(t){
+    cur = t;
+    var idx = Math.min(N-1, Math.max(0, Math.round(t/DT)));
+    $("clock").textContent = fmt(t);
+    $("scrub").value = t;
+    var st = STG[idx], d1 = D1[idx], d2 = D2[idx], d3 = D3[idx];
+
+    var p = phases[phases.length-1]; for(var i=0;i<phases.length;i++){ if(t < phases[i].end){ p = phases[i]; break; } }
+    $("phname").textContent = p.n; $("phtext").textContent = p.d;
+
+    // tiles
+    var run = runningCount(t), nodes = nodeCount(t);
+    $("tex").textContent = run; $("texx").textContent = "of 20 max";
+    $("tnd").textContent = nodes; $("tndx").textContent = "incl. booting";
+    var inGB = d1/400*50; $("tin").textContent = inGB.toFixed(1); $("tinx").textContent = "of 50 GB";
+    var shGB = (d2/200*18); $("tsh").textContent = shGB.toFixed(1); $("tshx").textContent = "of ~18 GB";
+    var outGB = d3/200*9; $("tout").textContent = outGB.toFixed(1); $("toutx").textContent = d3+" of 200 parts";
+    var appSt = t<0.2 ? "none" : t<1.0 ? "SUBMITTED" : t<tComplete ? "RUNNING" : "COMPLETED";
+    $("tst").textContent = appSt;
+
+    // chips
+    function setChip(k, txt, cls){ chips[k].el.textContent = chips[k].label + ": " + txt; chips[k].el.className = "chip " + cls; }
+    setChip("task", t<0.2 ? (t<0?"idle":"submitting") : t<tGreen ? "waiting" : "success", t<0.2 ? "run" : t<tGreen ? "on" : "ok");
+    setChip("sensor", t<0.3 ? "not started" : t<tGreen ? "polling every 30s" : "saw COMPLETED", t<0.3 ? "" : t<tGreen ? "on" : "ok");
+    setChip("app", appSt.toLowerCase(), t<0.2 ? "" : t<tComplete ? "run" : "ok");
+    setChip("drv", t<0.4 ? "absent" : t<1.0 ? "starting" : t<tComplete ? "running" : "completed, kept for logs", t<0.4 ? "" : t<tComplete ? "run" : "ok");
+
+    // executors
+    var busyBase = idx*NC;
+    for(var e=0;e<NEX;e++){
+      var o = exEls[e], s = t<reqAt(e) ? "absent" : t<readyAt(e) ? "pending" : t<relAt(e) ? "running" : "gone";
+      if(o.st!==s){ o.el.className = "ex " + s; o.st = s; }
+      for(var k=0;k<CORES;k++){
+        var b = (s==="running" && BUSY[busyBase + e*CORES + k]) ? 1 : 0;
+        if(o.busy[k]!==b){ o.busy[k]=b; o.cores[k].className = "core" + (b?" busy":""); }
+      }
+    }
+
+    // stages
+    var busyN = BTOT[idx];
+    drawGrid($("c1"), 400, d1, st===0 ? busyN : 0, 40);
+    drawGrid($("c2"), 200, d2, st===1 ? busyN : 0, 40);
+    drawGrid($("c3"), 200, d3, st===2 ? busyN : 0, 40);
+    $("s1t").textContent = d1 + " of 400 tasks";
+    $("s2t").textContent = d2 + " of 200 tasks";
+    $("s3t").textContent = d3 + " of 200 tasks";
+
+    // chart cursor
+    var cx = $("chart")._X(t); var c = $("cur"); c.setAttribute("x1",cx); c.setAttribute("x2",cx);
+
+    // log: the latest 7 events only, so the page never needs scrolling
+    var n = -1; for(var j=0;j<events.length;j++){ if(events[j][0] <= t + 1e-9) n = j; }
+    if(n !== shownEv){
+      shownEv = n;
+      var lg = $("log"); lg.innerHTML = "";
+      var names = {af:"Airflow",k8:"Kubernetes",sp:"Spark"};
+      for(var q=Math.max(0,n-6); q<=n; q++){
+        var li = document.createElement("li"); if(q===n) li.className = "last";
+        var a = document.createElement("span"); a.className="tm"; a.textContent = fmtShort(events[q][0]).replace(" AM","");
+        var w = document.createElement("span"); w.className = "who "+events[q][1]; w.textContent = names[events[q][1]];
+        var x = document.createElement("span"); x.textContent = events[q][2];
+        li.appendChild(a); li.appendChild(w); li.appendChild(x); lg.appendChild(li);
+      }
+      if(n<0){ var l0 = document.createElement("li"); l0.textContent = "Nothing yet. Press play."; lg.appendChild(l0); }
+    }
+  }
+
+  $("foot").innerHTML = "<b>In this run</b> the Spark work ends at about " + fmtShort(TEND) + " and Airflow sees it at about " + fmtShort(tGreen) + ", more than " + Math.floor((240 - tGreen)/60) + " hours before the 6 AM deadline, so there is room for a retry. Illustrative numbers: executors of 4 cores and 16 GB, dynamic allocation 5 to 20, three executors per node, 128 MB tasks, 200 shuffle partitions, and about 3 percent slow shuffle tasks on purpose to show stragglers. Real timings depend on your data, nodes and S3 speed.";
+
+  /* ---------- playback ---------- */
+  var playing = false, last = 0;
+  function frame(ts){
+    if(!playing) return;
+    var dt = (ts - last)/1000; last = ts;
+    var next = cur + dt*parseFloat($("speed").value);
+    if(next >= TMAX){ render(TMAX); stopPlay(); return; }
+    render(next); requestAnimationFrame(frame);
+  }
+  function startPlay(){
+    if(cur >= TMAX - 0.01) render(0);
+    playing = true; $("play").textContent = "Pause"; last = performance.now(); requestAnimationFrame(frame);
+  }
+  function stopPlay(){ playing = false; $("play").textContent = cur >= TMAX - 0.01 ? "Replay" : "Play"; }
+  $("play").addEventListener("click", function(){ playing ? stopPlay() : startPlay(); });
+  $("restart").addEventListener("click", function(){ stopPlay(); render(0); $("play").textContent = "Play"; });
+  $("scrub").addEventListener("input", function(){ if(playing) stopPlay(); render(parseFloat(this.value)); });
+  if(window.matchMedia){ try{ window.matchMedia("(prefers-color-scheme: dark)").addEventListener("change", function(){ render(cur); }); }catch(e){} }
+
+  render(0);
+})();
+</script>
+</body>
+</html>

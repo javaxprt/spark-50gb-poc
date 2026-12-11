@@ -1,0 +1,8 @@
+# Local tooling and state created by make; nothing here is source.
+bin/
+.helm/
+.kube/
+.generated/
+__pycache__/
+.DS_Store
+*.pyc

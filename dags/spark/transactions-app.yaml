@@ -1,0 +1,105 @@
+# SparkApplication submitted by the nightly_transactions DAG.
+# Airflow renders this file with Jinja just before it is sent to the
+# Kubernetes API. `cfg` is the pipeline configuration (active size profile
+# included) and `run_date` is the day being processed.
+{% set run_date = ti.xcom_pull(task_ids='resolve_run_date') -%}
+{% set p = cfg.profile -%}
+apiVersion: sparkoperator.k8s.io/v1beta2
+kind: SparkApplication
+metadata:
+  # Airflow adds a random suffix, so two attempts never share a name.
+  name: txn-{{ run_date | replace('-', '') }}
+spec:
+  type: Python
+  pythonVersion: "3"
+  mode: cluster
+  sparkVersion: "{{ cfg.spark.version }}"
+  image: "{{ cfg.spark.image }}"
+  imagePullPolicy: IfNotPresent
+  mainApplicationFile: local:///opt/spark/app/transactions_job.py
+  arguments:
+    - --input
+    - s3a://{{ cfg.s3.landingBucket }}/{{ cfg.s3.inputPrefix }}/dt={{ run_date }}/transactions.csv
+    - --output
+    - s3a://{{ cfg.s3.curatedBucket }}/{{ cfg.s3.outputPrefix }}
+    - --run-date
+    - "{{ run_date }}"
+
+  # Finished applications, with their driver pod and its logs, are deleted
+  # this many seconds after they end.
+  timeToLiveSeconds: {{ cfg.spark.timeToLiveSeconds }}
+
+  # Spark-level retries, handled by the operator: if the driver pod is lost
+  # or the job fails, the whole application is submitted again.
+  restartPolicy:
+    type: OnFailure
+    onFailureRetries: {{ cfg.spark.retries }}
+    onFailureRetryInterval: {{ cfg.spark.retryIntervalSeconds }}
+    onSubmissionFailureRetries: {{ cfg.spark.retries }}
+    onSubmissionFailureRetryInterval: {{ cfg.spark.retryIntervalSeconds }}
+
+  # Executors are added while tasks are waiting and removed when idle.
+  # Kubernetes has no external shuffle service, so shuffle tracking keeps an
+  # executor alive while it still holds shuffle files another stage needs.
+  dynamicAllocation:
+    enabled: true
+    initialExecutors: {{ p.dynamicAllocation.initialExecutors }}
+    minExecutors: {{ p.dynamicAllocation.minExecutors }}
+    maxExecutors: {{ p.dynamicAllocation.maxExecutors }}
+    shuffleTrackingEnabled: true
+
+  sparkConf:
+    # Chunk size the driver cuts the input into (128 MB).
+    spark.sql.files.maxPartitionBytes: "134217728"
+    spark.sql.shuffle.partitions: "{{ p.shufflePartitions }}"
+    # Adaptive query execution: merges small shuffle partitions and splits
+    # skewed ones using the sizes measured at run time.
+    spark.sql.adaptive.enabled: "true"
+    spark.sql.adaptive.coalescePartitions.enabled: "true"
+    spark.sql.adaptive.skewJoin.enabled: "true"
+    spark.dynamicAllocation.executorIdleTimeout: 60s
+    spark.dynamicAllocation.schedulerBacklogTimeout: 2s
+    # Spark UI on the driver (port 4040) with Prometheus metrics at /metrics/executors/prometheus.
+    spark.ui.enabled: "true"
+    spark.ui.prometheus.enabled: "true"
+    # S3A "magic" committer: every executor uploads its Parquet part file to
+    # its final location; the driver only completes the uploads at the end.
+    # Nothing is renamed, and a job that dies leaves no half-written output.
+    spark.hadoop.fs.s3a.committer.name: magic
+    spark.hadoop.fs.s3a.committer.magic.enabled: "true"
+    spark.sql.sources.commitProtocolClass: org.apache.spark.internal.io.cloud.PathOutputCommitProtocol
+    spark.sql.parquet.output.committer.class: org.apache.spark.internal.io.cloud.BindingParquetOutputCommitter
+
+  # S3A pointed at MinIO. The access keys are not here: they reach the pods as
+  # environment variables from a Kubernetes Secret (see envSecretKeyRefs below).
+  hadoopConf:
+    fs.s3a.endpoint: "{{ cfg.s3.endpoint }}"
+    fs.s3a.endpoint.region: "{{ cfg.s3.region }}"
+    fs.s3a.path.style.access: "true"
+    fs.s3a.connection.ssl.enabled: "false"
+    fs.s3a.aws.credentials.provider: software.amazon.awssdk.auth.credentials.EnvironmentVariableCredentialsProvider
+
+  driver:
+    cores: {{ cfg.spark.driver.cores }}
+    coreRequest: "{{ cfg.spark.driver.coreRequest }}"
+    memory: "{{ cfg.spark.driver.memory }}"
+    serviceAccount: "{{ cfg.spark.serviceAccount }}"
+    # The driver must not be interrupted, so it goes on the stable node pool.
+    nodeSelector:
+      pipeline/pool: "{{ cfg.spark.nodePools.driver }}"
+    labels:
+      app: nightly-transactions
+    envSecretKeyRefs:
+      AWS_ACCESS_KEY_ID: {name: s3-credentials, key: AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: {name: s3-credentials, key: AWS_SECRET_ACCESS_KEY}
+
+  executor:
+    cores: {{ p.executor.cores }}
+    memory: "{{ p.executor.memory }}"
+    nodeSelector:
+      pipeline/pool: "{{ cfg.spark.nodePools.executors }}"
+    labels:
+      app: nightly-transactions
+    envSecretKeyRefs:
+      AWS_ACCESS_KEY_ID: {name: s3-credentials, key: AWS_ACCESS_KEY_ID}
+      AWS_SECRET_ACCESS_KEY: {name: s3-credentials, key: AWS_SECRET_ACCESS_KEY}

@@ -1,0 +1,93 @@
+# Defaults for the glue chart. Sizes come from helm/values/profile-<name>.yaml
+# and secrets from .generated/secrets.yaml (written once by the Makefile).
+
+namespaces:
+  airflow: airflow
+  sparkOperator: spark-operator
+  sparkJobs: spark-jobs
+  storage: storage
+
+# No defaults on purpose: the chart refuses to render without them.
+secrets:
+  minio:
+    rootUser: ""
+    rootPassword: ""
+  airflow:
+    adminPassword: ""
+
+s3:
+  endpoint: http://minio.storage.svc.cluster.local:9000
+  region: us-east-1
+  landingBucket: landing
+  curatedBucket: curated
+  inputPrefix: transactions
+  outputPrefix: customer_totals
+
+spark:
+  image: nightly-spark:4.2.1  # the Makefile passes the real, hash-tagged image
+  version: "4.2.1"
+  serviceAccount: spark
+  # Finished SparkApplications (and their driver pods) are deleted after this.
+  # Short so the clean-up can be watched locally; a day or more is normal in production.
+  timeToLiveSeconds: 300
+  driver:
+    cores: 1
+    coreRequest: 500m
+    memory: 1g
+  # Operator-level retries: the whole application is resubmitted.
+  retries: 2
+  retryIntervalSeconds: 20
+  nodePools:
+    driver: stable
+    executors: executors
+
+schedule:
+  cron: "0 2 * * *"
+  timezone: America/New_York
+  # The run must be finished this long after the 02:00 start (06:00).
+  deadlineMinutes: 240
+
+airflow:
+  # Service accounts in the airflow namespace allowed to manage SparkApplications.
+  # With the LocalExecutor, tasks run inside the scheduler pod.
+  serviceAccounts:
+    - airflow-scheduler
+  # Path inside the kind nodes where ./dags is mounted (kind/cluster.yaml).
+  dagsHostPath: /opt/airflow-dags
+
+alerts:
+  mailpitUrl: http://mailpit-http.airflow.svc.cluster.local
+  from: airflow@pipeline.local
+  to: oncall@pipeline.local
+
+bucketSetup:
+  # Off for the first install (MinIO is not there yet), on afterwards.
+  enabled: false
+
+dataGenerator:
+  # `make gen-data` turns this on for one upgrade; the Job runs as a Helm hook.
+  enabled: false
+  runDate: ""
+  seed: 42
+  resources:
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {memory: 2Gi}
+
+# Overridden by helm/values/profile-<name>.yaml. Only file size, executor
+# sizing and partition count differ between profiles.
+profile:
+  name: laptop
+  inputSizeGb: 2
+  executor:
+    cores: 1
+    memory: 1g
+  dynamicAllocation:
+    minExecutors: 2
+    initialExecutors: 2
+    maxExecutors: 6
+  shufflePartitions: 48
+  # Ceiling for the spark-jobs namespace, sized from the executor numbers above.
+  quota:
+    pods: "12"
+    requestsCpu: "10"
+    requestsMemory: 14Gi

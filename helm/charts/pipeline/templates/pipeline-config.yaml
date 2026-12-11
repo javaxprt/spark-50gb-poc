@@ -1,0 +1,13 @@
+# Non-secret settings the DAG reads at parse time (mounted as a file in the
+# Airflow pods). This is how the active size profile reaches the
+# SparkApplication template.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pipeline-config
+  namespace: {{ .Values.namespaces.airflow }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+data:
+  pipeline.json: |
+    {{- dict "profile" .Values.profile "spark" .Values.spark "s3" .Values.s3 "schedule" .Values.schedule "alerts" .Values.alerts "namespace" .Values.namespaces.sparkJobs | toPrettyJson | nindent 4 }}

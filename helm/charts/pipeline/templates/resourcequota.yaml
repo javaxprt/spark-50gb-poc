@@ -1,0 +1,14 @@
+# Ceiling for everything in the Spark namespace, so a runaway job cannot take
+# the whole cluster. Sized by the active profile.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: spark-jobs
+  namespace: {{ .Values.namespaces.sparkJobs }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+spec:
+  hard:
+    pods: {{ .Values.profile.quota.pods | quote }}
+    requests.cpu: {{ .Values.profile.quota.requestsCpu | quote }}
+    requests.memory: {{ .Values.profile.quota.requestsMemory | quote }}

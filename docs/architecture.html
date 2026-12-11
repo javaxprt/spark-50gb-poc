@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nightly Spark pipeline architecture</title>
+<meta name="claude:search" content="Architecture diagram of a nightly Spark data pipeline running on a local Kubernetes cluster. It shows Airflow, the Spark operator, the Spark driver and executors, and MinIO object storage, with numbered arrows for the order of a run. A step list and a table of measured results sit below the diagram. Also called a system diagram or data flow diagram.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Sans+Condensed:wght@600&display=swap" rel="stylesheet">
+<style>
+:root {
+  /* Layout: one wide diagram first, then the run in steps and the measured facts in two columns. */
+  --bg: #f3f5f8;
+  --surface: #ffffff;
+  --ink: #1a2430;
+  --muted: #586675;
+  --line: #bcc7d3;
+  --accent: #b4540a; /* the data path only */
+  --display: "IBM Plex Sans Condensed", "Arial Narrow", sans-serif;
+  --body: "IBM Plex Sans", "Helvetica Neue", Arial, sans-serif;
+  --mono: "IBM Plex Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #11161c; --surface: #1a212a; --ink: #e5eaf0; --muted: #9ba8b5; --line: #3b4756; --accent: #f0a24e;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #11161c; --surface: #1a212a; --ink: #e5eaf0; --muted: #9ba8b5; --line: #3b4756; --accent: #f0a24e;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--body); font-size: 16px; line-height: 1.5; }
+main { max-width: 1240px; margin: 0 auto; padding: 32px 20px 56px; display: flex; flex-direction: column; gap: 28px; }
+h1 { font-family: var(--display); font-size: 30px; line-height: 1.15; margin: 0 0 6px; text-wrap: balance; }
+h2 { font-family: var(--display); font-size: 20px; margin: 0 0 10px; text-wrap: balance; }
+p { margin: 0; max-width: 68ch; }
+.lede { color: var(--muted); }
+figure { margin: 0; }
+.scroll { overflow-x: auto; background: var(--surface); border: 1px solid var(--line); border-radius: 6px; }
+svg { display: block; width: 100%; min-width: 940px; height: auto; color: var(--ink); font-family: var(--body); }
+figcaption { color: var(--muted); font-size: 14px; margin-top: 10px; max-width: 80ch; }
+.key { display: flex; flex-wrap: wrap; gap: 18px; font-size: 14px; color: var(--muted); margin-top: 8px; }
+.key span::before { content: ""; display: inline-block; width: 26px; border-top: 2px solid var(--ink); vertical-align: middle; margin-right: 8px; }
+.key .data::before { border-color: var(--accent); border-top-width: 3px; }
+.cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 28px; }
+ol { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
+table { border-collapse: collapse; width: 100%; font-size: 15px; }
+th, td { text-align: left; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { font-weight: 500; color: var(--muted); width: 44%; }
+td { font-variant-numeric: tabular-nums; }
+code { font-family: var(--mono); font-size: 0.9em; }
+
+/* diagram marks */
+.cluster { fill: none; stroke: var(--line); stroke-width: 1.5; }
+.ns { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 5 4; }
+.box { fill: var(--surface); stroke: var(--ink); stroke-width: 1.3; }
+.pod { fill: none; stroke: var(--ink); stroke-width: 1.2; }
+.pod.extra { stroke-dasharray: 4 3; }
+.nsname { font-size: 12px; fill: var(--muted); letter-spacing: 0.04em; }
+.t { font-size: 14px; font-weight: 600; fill: var(--ink); }
+.s { font-size: 12px; fill: var(--muted); }
+.m { font-size: 11.5px; fill: var(--ink); font-family: var(--mono); }
+.lbl { font-size: 12px; fill: var(--ink); font-weight: 500; }
+.ctl { fill: none; stroke: var(--ink); stroke-width: 1.5; }
+.dat { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+.lblbg { fill: var(--surface); }
+.datlbl { font-size: 12px; font-weight: 600; fill: var(--accent); }
+.head-ink { fill: var(--ink); }
+.head-acc { fill: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Nightly Spark pipeline architecture</h1>
+    <p class="lede">How the local copy of the nightly transactions job is put together, and the order things happen in during one run. Laptop profile, as built and tested on 11 December 2026.</p>
+  </header>
+
+  <figure>
+    <div class="scroll">
+      <svg viewBox="0 0 1200 735" role="img" aria-label="Airflow submits a SparkApplication, the Spark operator creates a driver pod, the driver starts executors, and the executors read CSV from MinIO and write Parquet back to it. Airflow only watches the status and checks the result.">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path class="head-ink" d="M0 0 L10 5 L0 10 z"/></marker>
+          <marker id="ahd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path class="head-acc" d="M0 0 L10 5 L0 10 z"/></marker>
+        </defs>
+
+        <rect class="cluster" x="15" y="15" width="1170" height="705" rx="6"/>
+        <text class="s" x="30" y="38">Local Kubernetes cluster nightly-spark (kind on Docker): 1 control plane and 3 workers. Every component is installed with Helm.</text>
+
+        <!-- namespace airflow -->
+        <rect class="ns" x="30" y="50" width="270" height="600" rx="4"/>
+        <text class="nsname" x="42" y="70">NAMESPACE airflow</text>
+
+        <rect class="box" x="45" y="85" width="240" height="255" rx="3"/>
+        <text class="t" x="58" y="108">Airflow scheduler</text>
+        <text class="m" x="58" y="127">DAG nightly_transactions</text>
+        <text class="s" x="58" y="145">every night at 02:00 New York time</text>
+        <text class="s" x="58" y="170">Tasks, in order:</text>
+        <text class="m" x="58" y="188">resolve_run_date</text>
+        <text class="m" x="58" y="205">check_input</text>
+        <text class="m" x="58" y="222">submit_spark_application</text>
+        <text class="m" x="58" y="239">wait_for_spark_application</text>
+        <text class="m" x="58" y="256">verify_output</text>
+        <text class="s" x="58" y="284">If a task fails:</text>
+        <text class="m" x="58" y="301">stop_spark_application</text>
+        <text class="s" x="58" y="325">Runs on the stable worker</text>
+
+        <rect class="box" x="45" y="385" width="240" height="60" rx="3"/>
+        <text class="t" x="58" y="409">Mailpit</text>
+        <text class="s" x="58" y="428">receives the alert emails</text>
+
+        <rect class="box" x="45" y="475" width="240" height="60" rx="3"/>
+        <text class="t" x="58" y="499">PostgreSQL</text>
+        <text class="s" x="58" y="518">run history and small task values</text>
+
+        <rect class="box" x="45" y="565" width="240" height="60" rx="3"/>
+        <text class="t" x="58" y="589">Airflow UI</text>
+        <text class="s" x="58" y="608">opened through a port-forward</text>
+
+        <line class="ctl" x1="165" y1="340" x2="165" y2="384" marker-end="url(#ah)"/>
+        <text class="lbl" x="175" y="367">failed or late</text>
+
+        <!-- namespace spark-operator -->
+        <rect class="ns" x="400" y="50" width="390" height="130" rx="4"/>
+        <text class="nsname" x="412" y="70">NAMESPACE spark-operator</text>
+        <rect class="box" x="420" y="85" width="350" height="75" rx="3"/>
+        <text class="t" x="433" y="110">Spark operator</text>
+        <text class="s" x="433" y="129">controller and webhook</text>
+        <text class="s" x="433" y="146">watches only the spark-jobs namespace</text>
+
+        <!-- namespace spark-jobs -->
+        <rect class="ns" x="400" y="210" width="390" height="440" rx="4"/>
+        <text class="nsname" x="412" y="230">NAMESPACE spark-jobs</text>
+
+        <rect class="box" x="420" y="245" width="350" height="60" rx="3"/>
+        <text class="t" x="433" y="269">SparkApplication txn-&lt;date&gt;</text>
+        <text class="s" x="433" y="288">the job request; removed 5 minutes after it ends</text>
+
+        <rect class="box" x="420" y="345" width="350" height="60" rx="3"/>
+        <text class="t" x="433" y="369">Driver pod</text>
+        <text class="s" x="433" y="388">plans the work; runs on the stable worker</text>
+
+        <rect class="box" x="420" y="455" width="350" height="175" rx="3"/>
+        <text class="t" x="433" y="479">Executor pods, 2 to 6</text>
+        <text class="s" x="433" y="498">1 core and 1 GB each, on the two executor workers</text>
+        <rect class="pod" x="440" y="515" width="45" height="40" rx="2"/>
+        <rect class="pod" x="495" y="515" width="45" height="40" rx="2"/>
+        <rect class="pod extra" x="550" y="515" width="45" height="40" rx="2"/>
+        <rect class="pod extra" x="605" y="515" width="45" height="40" rx="2"/>
+        <rect class="pod extra" x="660" y="515" width="45" height="40" rx="2"/>
+        <rect class="pod extra" x="715" y="515" width="45" height="40" rx="2"/>
+        <text class="s" x="433" y="580">Two always; four more added while there is work</text>
+        <text class="s" x="433" y="598">Each read task handles one 128 MB chunk</text>
+        <text class="s" x="433" y="616">Clean, remove duplicates, total per customer</text>
+
+        <!-- namespace storage -->
+        <rect class="ns" x="880" y="50" width="290" height="600" rx="4"/>
+        <text class="nsname" x="892" y="70">NAMESPACE storage</text>
+        <rect class="box" x="900" y="85" width="250" height="555" rx="3"/>
+        <text class="t" x="913" y="110">MinIO</text>
+        <text class="s" x="913" y="129">stands in for Amazon S3</text>
+        <text class="s" x="913" y="160">Spark reads and writes it directly.</text>
+        <text class="s" x="913" y="178">The data never passes through Airflow.</text>
+        <text class="s" x="913" y="209">Access keys come from Kubernetes</text>
+        <text class="s" x="913" y="227">Secrets, not from the code.</text>
+
+        <rect class="box" x="915" y="455" width="220" height="75" rx="3"/>
+        <text class="t" x="927" y="478">Bucket landing</text>
+        <text class="m" x="927" y="497">transactions/dt=&lt;date&gt;/</text>
+        <text class="s" x="927" y="515">one unsorted CSV, about 2 GB</text>
+
+        <rect class="box" x="915" y="555" width="220" height="75" rx="3"/>
+        <text class="t" x="927" y="578">Bucket curated</text>
+        <text class="m" x="927" y="597">customer_totals/dt=&lt;date&gt;/</text>
+        <text class="s" x="927" y="615">Parquet, one row per customer</text>
+
+        <!-- control arrows -->
+        <line class="ctl" x1="285" y1="262" x2="419" y2="262" marker-end="url(#ah)"/>
+        <text class="lbl" x="352" y="254" text-anchor="middle">1 submits</text>
+        <line class="ctl" x1="285" y1="292" x2="419" y2="292" marker-end="url(#ah)"/>
+        <text class="lbl" x="352" y="310" text-anchor="middle">7 polls status</text>
+
+        <line class="ctl" x1="640" y1="160" x2="640" y2="244" marker-end="url(#ah)"/>
+        <text class="lbl" x="650" y="200">2 sees the new request</text>
+
+        <line class="ctl" x1="595" y1="305" x2="595" y2="344" marker-end="url(#ah)"/>
+        <text class="lbl" x="605" y="330">3 operator creates the driver</text>
+
+        <line class="ctl" x1="595" y1="405" x2="595" y2="454" marker-end="url(#ah)"/>
+        <text class="lbl" x="605" y="435">4 driver starts executors</text>
+
+        <!-- data arrows -->
+        <line class="dat" x1="915" y1="498" x2="772" y2="498" marker-end="url(#ahd)"/>
+        <rect class="lblbg" x="796" y="472" width="94" height="18"/>
+        <text class="datlbl" x="843" y="486" text-anchor="middle">5 reads CSV</text>
+        <line class="dat" x1="770" y1="598" x2="913" y2="598" marker-end="url(#ahd)"/>
+        <rect class="lblbg" x="786" y="572" width="114" height="18"/>
+        <text class="datlbl" x="843" y="586" text-anchor="middle">6 writes Parquet</text>
+
+        <!-- Airflow small reads -->
+        <polyline class="ctl" points="165,650 165,690 1025,690 1025,641" marker-end="url(#ah)"/>
+        <text class="lbl" x="595" y="682" text-anchor="middle">Airflow checks the input file before the run and verifies the output after it (small reads only)</text>
+      </svg>
+    </div>
+    <div class="key"><span>control: requests and status</span><span class="data">data: the transactions themselves</span></div>
+    <figcaption>Airflow only asks for the job and watches it. The Spark operator turns the request into pods, and the executors move the data straight between Spark and storage. Dashed executor boxes are the ones added and removed on demand.</figcaption>
+  </figure>
+
+  <div class="cols">
+    <section>
+      <h2>One run, step by step</h2>
+      <ol>
+        <li>Airflow checks that the day's input file exists, then submits a <code>SparkApplication</code>.</li>
+        <li>The Spark operator sees the new request.</li>
+        <li>The operator creates the driver pod.</li>
+        <li>The driver starts two executors and grows to six while there is work.</li>
+        <li>Executors read the CSV from the landing bucket in 128 MB chunks.</li>
+        <li>Executors write the per-customer totals as Parquet to the curated bucket, replacing that date's folder.</li>
+        <li>Airflow polls the application status every 30 seconds, then verifies the output against the expected counts.</li>
+      </ol>
+    </section>
+    <section>
+      <h2>Measured on the laptop profile</h2>
+      <table>
+        <tr><th>Input</th><td>2.14 GB, 33,046,910 rows</td></tr>
+        <tr><th>Read tasks</th><td>16, one per 128 MB chunk</td></tr>
+        <tr><th>Rows after cleaning and removing duplicates</th><td>31,751,000</td></tr>
+        <tr><th>Output</th><td>810,000 customers in 6 Parquet files</td></tr>
+        <tr><th>Run time</th><td>about 3 minutes</td></tr>
+        <tr><th>Rerun for the same date</th><td>identical output, no duplicates</td></tr>
+      </table>
+    </section>
+  </div>
+
+  <section>
+    <h2>When something fails</h2>
+    <p>Spark replaces a lost executor on its own. If the driver dies, the operator restarts the application, up to two more times. If the run fails or runs late, Airflow stops any application still running and sends an alert to Mailpit. In the cloud, MinIO becomes Amazon S3 and Mailpit becomes a real mail or paging service; the rest of the picture stays the same.</p>
+  </section>
+</main>
+</body>
+</html>

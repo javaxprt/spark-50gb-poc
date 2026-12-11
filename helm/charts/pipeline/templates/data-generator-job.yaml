@@ -1,0 +1,48 @@
+{{- if .Values.dataGenerator.enabled }}
+# Writes the messy input CSV for one run date. `make gen-data` enables this for
+# a single `helm upgrade`; as a hook the Job is replaced on every such upgrade
+# and Helm waits for it to finish.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: data-generator
+  namespace: {{ .Values.namespaces.sparkJobs }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "10"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 1
+  template:
+    metadata:
+      labels:
+        app: data-generator
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: generator
+          image: {{ .Values.spark.image }}
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - /opt/spark/app/generate_data.py
+            - --size-gb={{ .Values.profile.inputSizeGb }}
+            - --bucket={{ .Values.s3.landingBucket }}
+            - --prefix={{ .Values.s3.inputPrefix }}
+            - --run-date={{ required "dataGenerator.runDate is required" .Values.dataGenerator.runDate }}
+            - --seed={{ .Values.dataGenerator.seed }}
+          env:
+            - name: S3_ENDPOINT_URL
+              value: {{ .Values.s3.endpoint }}
+            - name: AWS_REGION
+              value: {{ .Values.s3.region }}
+            - name: PYTHONUNBUFFERED
+              value: "1"
+          envFrom:
+            - secretRef:
+                name: s3-credentials
+          resources:
+            {{- toYaml .Values.dataGenerator.resources | nindent 12 }}
+{{- end }}

@@ -1,0 +1,168 @@
+# Prompt: build the 50 GB nightly Spark pipeline locally with Helm and Kubernetes
+
+Copy everything below this line into your coding agent (Claude Code or similar), run from an empty project folder.
+
+---
+
+You are a senior DevOps engineer. Build a complete, working local copy of a nightly Spark data pipeline on my laptop, using Docker, a local Kubernetes cluster and Helm. Do not use Docker Compose anywhere. Every component must run inside Kubernetes and be installed with Helm.
+
+Work autonomously. If something is ambiguous, state your assumption in the README and keep going. Before you finish, run the whole pipeline end to end and prove it works.
+
+## 1. The business requirement being simulated
+
+Every night at 2:00 AM a single, unsorted CSV file of roughly 50 GB lands in S3 with the previous day's transactions. A job must:
+
+1. Clean the data (fix formats, drop invalid rows).
+2. Remove duplicate transactions.
+3. Total the amount per customer.
+4. Write the result back to S3 as Parquet.
+
+It must finish by 6:00 AM. If it fails, someone must be alerted. Re-running must never create duplicate output.
+
+## 2. Target architecture (keep this exact shape)
+
+- Airflow runs as a server inside the cluster. A DAG with a cron schedule of `0 2 * * *` triggers the job.
+- The DAG task does not run Spark itself. It submits a `SparkApplication` object to the Kubernetes API.
+- The Spark operator is a permanent pod that watches for `SparkApplication` objects. When it sees one, it creates a driver pod. The driver creates executor pods.
+- The driver works out the file chunks (about 128 MB each). Executors read their own byte ranges directly from S3 in parallel, so no data passes through the driver.
+- Dedupe and per customer totals cause a shuffle between executors.
+- Each executor writes its own Parquet part file straight to S3.
+- Executors are removed when the job ends. The driver pod stays in a completed state for logs. The `SparkApplication` is deleted after a time to live.
+- An Airflow sensor reads the `SparkApplication` status (SUBMITTED, RUNNING, COMPLETED, FAILED) so the Airflow task turns green or red to match.
+- Small values such as the application name are passed between tasks with XCom. Real data never goes through XCom.
+
+S3 is replaced locally by MinIO.
+
+## 3. Hard constraints
+
+- No Docker Compose. No raw `kubectl apply` of hand written manifests for the main components. Use Helm charts, plus one small local chart of my own for the glue (see section 5).
+- Local cluster: use `kind` with 1 control plane and 3 workers (or Docker Desktop Kubernetes if kind is not possible). Create it from a config file kept in the repo.
+- Pin every chart version, image tag and Python dependency version. Before choosing versions, look up the current stable releases and check compatibility between the Spark operator, Spark, Airflow and the `apache-airflow-providers-cncf-kubernetes` provider. Run `helm show values` for each chart and use the real value names, not guesses.
+- Every step must be repeatable. Running a make target twice must not break anything.
+- Secrets (MinIO keys, Airflow admin password) live in Kubernetes Secrets created by Helm values or the local chart, never hard coded in DAG or Spark code.
+- Put each component in its own namespace: `airflow`, `spark-operator`, `spark-jobs`, `storage`.
+
+## 4. Check my machine first
+
+Before building anything, inspect Docker's available CPU and memory and my free disk space. Then choose a size profile and tell me which one you picked:
+
+- `laptop` (default): input of about 2 GB, executors 1 core and 1 GB, dynamic allocation min 2, max 6, 8 shuffle partitions per core budget as appropriate.
+- `full`: the real 50 GB shape. Executors 4 cores and 16 GB, dynamic allocation min 5, max 20, 200 shuffle partitions. Only select this if the machine clearly has the CPU, RAM and disk for it, and say so plainly if it does not.
+
+Both profiles must come from one values file each, switchable with a single variable such as `PROFILE=laptop`. The file size, executor sizing and partition count are the only things that differ.
+
+## 5. What to build
+
+Create this repository layout (adjust names if needed, but keep the idea):
+
+```
+.
+├── README.md
+├── Makefile
+├── kind/cluster.yaml
+├── images/
+│   ├── spark/Dockerfile          # Spark base image + hadoop-aws + AWS SDK jars matching its Hadoop version + PySpark job code
+│   └── airflow/Dockerfile        # only if needed to bake in DAGs or extra packages
+├── spark-jobs/
+│   ├── generate_data.py          # creates the messy CSV (see below)
+│   └── transactions_job.py       # the real Spark job
+├── dags/
+│   └── nightly_transactions.py
+├── helm/
+│   ├── values/
+│   │   ├── minio.yaml
+│   │   ├── spark-operator.yaml
+│   │   ├── airflow.yaml
+│   │   ├── profile-laptop.yaml
+│   │   └── profile-full.yaml
+│   └── charts/pipeline/          # my own small chart for the glue
+│       ├── Chart.yaml
+│       ├── values.yaml
+│       └── templates/            # namespaces, service accounts, RBAC, secrets, bucket setup job, data generator job, resource quota
+└── scripts/                      # verification and failure drills
+```
+
+### 5.1 Storage
+Install MinIO with its Helm chart in `storage`. Create buckets `landing` and `curated` through a Helm hook job in my local chart. Expose the MinIO console with a port-forward target.
+
+### 5.2 Spark image
+Build a Spark image (a current Spark 3.5.x line with Python, or whatever the operator chart supports) that includes the S3A jars matching the Hadoop version bundled with that Spark. Load it into kind with `kind load docker-image`. Configure S3A for MinIO: custom endpoint, path style access, SSL off, credentials from the Secret.
+
+### 5.3 Spark operator
+Install the Kubeflow Spark operator chart in `spark-operator`, configured to watch only the `spark-jobs` namespace. Make sure the service account the driver uses has the right RBAC to create and delete executor pods.
+
+### 5.4 Data generator
+`generate_data.py` creates a single, unsorted CSV with columns: `transaction_id, customer_id, amount, currency, created_at, status`. It must be deliberately messy, controlled by a size argument:
+
+- about 2 percent exact duplicate transactions, spread far apart in the file so they land in different chunks
+- a few customers with a very large number of rows (to show data skew)
+- some bad rows: null customer ids, negative or non numeric amounts, bad date formats, stray whitespace, mixed case status values
+- a single uncompressed file, so Spark can split it. Mention in the README that one gzip file would not be splittable.
+
+Run it as a Kubernetes Job from my local chart, writing to `s3a://landing/transactions/dt=<date>/transactions.csv`. For the `laptop` profile aim for about 2 GB. Print the expected counts (total rows, valid rows, distinct transactions, distinct customers, sum of amounts) to a small JSON file next to the data, so the result can be verified later.
+
+### 5.5 Spark job
+`transactions_job.py` takes `--input`, `--output`, `--run-date`. It must:
+
+1. Read the CSV with an explicit schema (no schema inference over 50 GB).
+2. Clean: trim, normalise case, cast types, drop invalid rows.
+3. `dropDuplicates` on `transaction_id`.
+4. `groupBy customer_id` and sum `amount` (plus a row count).
+5. Write Parquet to `s3a://curated/customer_totals/dt=<run-date>/` using overwrite mode for that date folder only, so reruns are safe and never duplicate data.
+6. Never call `collect()` or pull large results to the driver. Log only small counts.
+7. Enable adaptive query execution.
+
+Add short comments in the code marking which parts run on the driver (planning, task scheduling) and which on executors (reading, cleaning, shuffle, writing).
+
+### 5.6 SparkApplication template
+A templated YAML used by the DAG (Jinja for run date, paths, executor sizes taken from the active profile). It must set:
+
+- driver: modest size, on a stable node
+- executors with `dynamicAllocation` enabled, min, initial and max from the profile, plus `shuffleTracking` enabled (required on Kubernetes without an external shuffle service)
+- `restartPolicy` of `OnFailure` with a small number of retries and a retry interval, to cover lost pods
+- `timeToLiveSeconds` so finished applications are cleaned up
+- Spark UI enabled, Prometheus metrics optional
+- `spark.sql.shuffle.partitions` and `spark.sql.files.maxPartitionBytes` (128 MB) from the profile
+
+### 5.7 Airflow
+Install the official Apache Airflow Helm chart in `airflow`. Use a setup that fits a single laptop (the Kubernetes executor or Local executor, your choice, but explain it). Make the DAGs available to Airflow in a way that works with kind (a mounted hostPath through kind `extraMounts`, or a custom image loaded into kind). Create an admin user from a Secret.
+
+Give the Airflow service account Role and RoleBinding permissions in `spark-jobs` to create, get, list, watch and delete `sparkapplications`, and to read pod logs. Airflow and the operator are in the same cluster, so use in cluster auth with no kubeconfig.
+
+### 5.8 The DAG
+`nightly_transactions.py`:
+
+- schedule `0 2 * * *`, with an explicit timezone, `catchup=False`
+- task 1: check that the day's input file exists in MinIO
+- task 2: submit the `SparkApplication` (use the `SparkKubernetesOperator`; check the installed provider version's documentation and use its supported way of waiting, or pair it with `SparkKubernetesSensor`). Push the application name to XCom.
+- task 3: wait for completion by reading the application status, polling about every 30 seconds
+- task 4: verify the output, comparing the Parquet row count and sum of amounts against the expected JSON from the generator
+- `execution_timeout` on the job tasks so a stuck job fails instead of hanging, sized so the whole run finishes before 6 AM
+- Airflow `retries` for the submit step, which stacks sensibly on top of the Spark level retries (explain the difference in the README)
+- `on_failure_callback` that sends an alert. Locally, post to a small webhook receiver or Mailpit installed with Helm, or at minimum write a clear log line plus a Kubernetes event. Also alert if the run is late.
+- the DAG must make the job safe to retry (same run date means same output folder, overwritten)
+
+### 5.9 Makefile
+Targets at least: `cluster-up`, `build-images`, `install-storage`, `install-spark-operator`, `install-airflow`, `install-pipeline`, `up` (everything in order), `gen-data`, `trigger`, `status`, `watch-pods`, `logs-driver`, `ui-spark`, `ui-airflow`, `ui-minio`, `verify`, `drill-*` (see below), `down`, `clean`. Each prints what it is doing.
+
+## 6. Verification you must run and show me
+
+1. All pods healthy after `make up`. Show `kubectl get pods -A`.
+2. Generate data, trigger the DAG by hand, and watch the lifecycle in a second terminal: the `SparkApplication` appearing, the driver pod starting, executors scaling up, then executors disappearing and the driver pod left as `Completed`.
+3. `make verify` passes: the Parquet output exists, row counts and totals match the generator's expected JSON, and there are no duplicate customers.
+4. Show the Spark UI during a run (port 4040 via port forward) and note how many tasks stage 1 had compared with the expected file size divided by 128 MB.
+5. Failure drills, each as a script with the expected outcome written down:
+   - delete an executor pod mid job: the job still succeeds and only lost tasks are recomputed
+   - delete the driver pod mid job: the operator retry policy restarts the job and the output is still correct with no duplicates
+   - upload a corrupt or empty input: the Airflow task fails and the alert fires
+   - set a very small timeout: the task fails on time instead of hanging
+   - leave finished applications alone and show the time to live deleting them
+6. Run the DAG twice for the same date and prove the output is identical, not doubled.
+
+## 7. Deliverables
+
+- the full repository, working from a clean machine with `make up`
+- a README with: a diagram of the flow, prerequisites, how to run each profile, how to open each UI, the failure drills, a short "what each component does" section (operator, driver, executors, sensor, XCom, TTL), and what would change on a real cloud cluster (EKS with Karpenter or cluster autoscaler for node scaling, S3 instead of MinIO, spot nodes for executors and an on demand node for the driver)
+- a short list of anything you could not do locally and why (for example real node autoscaling does not exist in kind)
+
+Start by checking my machine resources and the versions you plan to pin, tell me your plan in a few lines, then build.

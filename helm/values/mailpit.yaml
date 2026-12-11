@@ -1,0 +1,11 @@
+# Mailpit (chart 0.39.2): a local inbox that receives the pipeline's alerts.
+image:
+  registry: docker.io
+  repository: axllent/mailpit
+  tag: v1.34.0
+persistence:
+  enabled: false
+resources:
+  requests:
+    cpu: 20m
+    memory: 32Mi

@@ -1,0 +1,49 @@
+{{- if .Values.bucketSetup.enabled }}
+# Creates the landing and curated buckets. Runs after every install or upgrade
+# of this chart; existing buckets are left alone, so it is safe to repeat.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: bucket-setup
+  namespace: {{ .Values.namespaces.storage }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: 6
+  template:
+    spec:
+      restartPolicy: OnFailure
+      nodeSelector:
+        pipeline/pool: stable
+      containers:
+        - name: buckets
+          # The Spark image already has boto3; MinIO's own `mc` image is no longer published.
+          image: {{ .Values.spark.image }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: AWS_ACCESS_KEY_ID
+              valueFrom: {secretKeyRef: {name: minio-credentials, key: rootUser}}
+            - name: AWS_SECRET_ACCESS_KEY
+              valueFrom: {secretKeyRef: {name: minio-credentials, key: rootPassword}}
+            - name: S3_ENDPOINT_URL
+              value: {{ .Values.s3.endpoint }}
+            - name: BUCKETS
+              value: "{{ .Values.s3.landingBucket }} {{ .Values.s3.curatedBucket }}"
+          command:
+            - python3
+            - -c
+            - |
+              import os, boto3
+              s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT_URL"], region_name="{{ .Values.s3.region }}")
+              existing = {b["Name"] for b in s3.list_buckets()["Buckets"]}
+              for name in os.environ["BUCKETS"].split():
+                  if name not in existing:
+                      s3.create_bucket(Bucket=name)
+                  print("bucket ready:", name)
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+{{- end }}

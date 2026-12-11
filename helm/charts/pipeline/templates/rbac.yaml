@@ -1,0 +1,76 @@
+# Service account the Spark driver runs as. The driver asks the Kubernetes API
+# for executor pods, so it needs to create, watch and delete pods and the
+# helper objects Spark makes (a headless Service and ConfigMaps).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Values.spark.serviceAccount }}
+  namespace: {{ .Values.namespaces.sparkJobs }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: spark-driver
+  namespace: {{ .Values.namespaces.sparkJobs }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [pods, services, configmaps, persistentvolumeclaims]
+    verbs: [get, list, watch, create, update, patch, delete, deletecollection]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: spark-driver
+  namespace: {{ .Values.namespaces.sparkJobs }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: spark-driver
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Values.spark.serviceAccount }}
+    namespace: {{ .Values.namespaces.sparkJobs }}
+---
+# What Airflow may do in the Spark namespace: manage SparkApplication objects
+# and read pods, pod logs and events. It cannot create pods itself.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-spark-submitter
+  namespace: {{ .Values.namespaces.sparkJobs }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [sparkoperator.k8s.io]
+    resources: [sparkapplications, sparkapplications/status]
+    verbs: [create, get, list, watch, delete]
+  - apiGroups: [""]
+    resources: [pods, events]
+    verbs: [get, list, watch]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-spark-submitter
+  namespace: {{ .Values.namespaces.sparkJobs }}
+  labels:
+    {{- include "pipeline.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: airflow-spark-submitter
+subjects:
+  {{- range .Values.airflow.serviceAccounts }}
+  - kind: ServiceAccount
+    name: {{ . }}
+    namespace: {{ $.Values.namespaces.airflow }}
+  {{- end }}

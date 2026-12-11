@@ -1,0 +1,31 @@
+# Kubeflow Spark Operator (chart 2.6.1), watching only the spark-jobs namespace.
+image:
+  registry: ghcr.io
+  repository: kubeflow/spark-operator/controller
+  tag: "2.6.1"
+
+spark:
+  jobNamespaces:
+    - spark-jobs
+  # The driver's service account and its RBAC are created by the pipeline chart
+  # (helm/charts/pipeline/templates/rbac.yaml), so the operator chart must not.
+  serviceAccount:
+    create: false
+    name: spark
+  rbac:
+    create: false
+
+controller:
+  replicas: 1
+  workers: 2
+  # Gives each running application a <app>-ui-svc Service for the Spark UI.
+  uiService:
+    enable: true
+
+webhook:
+  enable: true
+  replicas: 1
+
+prometheus:
+  metrics:
+    enable: true

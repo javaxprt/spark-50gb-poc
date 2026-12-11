@@ -1,0 +1,80 @@
+# Apache Airflow (official chart 1.22.0, Airflow 3.2.2) sized for one laptop.
+#
+# Executor: LocalExecutor. Every task in the DAG is a light API call (ask S3
+# for a file, create a SparkApplication, poll its status); the heavy work runs
+# in Spark pods. LocalExecutor runs those tasks inside the scheduler pod, so
+# there are no worker pods, no Celery and no Redis to pay for.
+executor: LocalExecutor
+
+defaultAirflowRepository: apache/airflow
+defaultAirflowTag: "3.2.2"
+airflowVersion: "3.2.2"
+
+# One node for all Airflow pods, so the 2 GB Airflow image is pulled only once.
+nodeSelector:
+  pipeline/pool: stable
+
+redis:
+  enabled: false
+statsd:
+  enabled: false
+triggerer:
+  enabled: false
+
+# Run these as ordinary Jobs. As Helm post-install hooks they never start under
+# `helm --wait`, and every Airflow pod then hangs in "Waiting for migrations".
+migrateDatabaseJob:
+  useHelmHooks: false
+createUserJob:
+  useHelmHooks: false
+  # Same as the chart's default command, but the password is read from the
+  # environment (filled from a Secret below) instead of a plain value.
+  args:
+    - bash
+    - -c
+    - |-
+      exec airflow users create -r Admin -u admin -e admin@pipeline.local \
+        -f admin -l user -p "$AIRFLOW_ADMIN_PASSWORD"
+
+# DAGs: the repository's ./dags folder, mounted into the kind nodes and exposed
+# through a PersistentVolumeClaim made by the pipeline chart.
+dags:
+  persistence:
+    enabled: true
+    existingClaim: airflow-dags
+
+logs:
+  persistence:
+    enabled: false
+
+# Secrets made by the pipeline chart, surfaced as environment variables.
+secret:
+  - envName: AIRFLOW_ADMIN_PASSWORD
+    secretName: pipeline-airflow
+    secretKey: adminPassword
+  # Airflow connection "minio_s3" (endpoint and keys for MinIO).
+  - envName: AIRFLOW_CONN_MINIO_S3
+    secretName: pipeline-airflow
+    secretKey: minioConnection
+
+env:
+  - name: AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION
+    value: "False"
+  - name: AIRFLOW__CORE__LOAD_EXAMPLES
+    value: "False"
+  - name: AIRFLOW__DAG_PROCESSOR__REFRESH_INTERVAL
+    value: "30"
+  # Airflow and the Spark operator share a cluster: use the pod's own service
+  # account, no kubeconfig.
+  - name: AIRFLOW_CONN_KUBERNETES_DEFAULT
+    value: '{"conn_type": "kubernetes", "extra": {"in_cluster": true}}'
+
+# Active size profile and other non-secret settings, read by the DAG.
+volumes:
+  - name: pipeline-config
+    configMap:
+      name: pipeline-config
+volumeMounts:
+  - name: pipeline-config
+    mountPath: /opt/airflow/pipeline
+    readOnly: true

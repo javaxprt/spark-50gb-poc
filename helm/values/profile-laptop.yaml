@@ -1,0 +1,18 @@
+# PROFILE=laptop (default): the same pipeline shape on about 2 GB of input.
+profile:
+  name: laptop
+  inputSizeGb: 2
+  executor:
+    cores: 1
+    memory: 1g
+  dynamicAllocation:
+    minExecutors: 2
+    initialExecutors: 2
+    maxExecutors: 6
+  # 8 partitions per core at full scale-out (6 executors x 1 core).
+  shufflePartitions: 48
+  # driver + 6 executors (1 core, 1 GB + overhead each) + the generator job.
+  quota:
+    pods: "12"
+    requestsCpu: "10"
+    requestsMemory: 14Gi
